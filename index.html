@@ -1147,7 +1147,7 @@ async function initFirebase(){
     ]);
     firebaseClient.app = appApi.getApps().find(app => app.name === "[DEFAULT]") || appApi.initializeApp(FIREBASE_CONFIG);
     firebaseClient.auth = authApi.getAuth(firebaseClient.app);
-    firebaseClient.db = dbApi.getFirestore(firebaseClient.app);
+    firebaseClient.db = dbApi.initializeFirestore(firebaseClient.app, {experimentalAutoDetectLongPolling: true});
     firebaseClient.authApi = authApi;
     firebaseClient.dbApi = dbApi;
     await authApi.setPersistence(firebaseClient.auth, authApi.browserLocalPersistence);

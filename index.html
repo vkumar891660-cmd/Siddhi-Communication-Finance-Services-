@@ -519,6 +519,81 @@ nav[aria-label="Main"] button svg { flex: 0 0 auto; }
 <div id="passbookRoot"></div>
 <div id="lockRoot"></div>
 
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, deleteDoc, onSnapshot, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDXNNh9cncXDrmo1xPHTWwsEIfWLxiNnac",
+  authDomain: "siddhi-tech-a7ef4.firebaseapp.com",
+  projectId: "siddhi-tech-a7ef4",
+  storageBucket: "siddhi-tech-a7ef4.firebasestorage.app",
+  messagingSenderId: "844316034394",
+  appId: "1:844316034394:web:e6bd2cad9f39574e785f63"
+};
+
+window.firebaseReady = (async () => {
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  await signInAnonymously(auth);
+
+  const documentRef = (path) => doc(db, path);
+  const collectionRef = (path) => collection(db, path);
+
+  window.firebaseAdapter = {
+    canWrite: true,
+    doc(path) {
+      const ref = documentRef(path);
+      return {
+        get: () => getDoc(ref),
+        set: (value) => setDoc(ref, value, { merge: false }),
+        delete: () => deleteDoc(ref),
+        onSnapshot: (next, error) => onSnapshot(ref, next, error),
+        acquire: async ({ holder, ttlMs = 3000 }) => {
+          const holderDoc = documentRef(path);
+          try {
+            return await runTransaction(db, async (tx) => {
+              const snap = await tx.get(holderDoc);
+              const now = Date.now();
+              const current = snap.exists() ? snap.data() : null;
+              if (current && current.holder && current.holder !== holder && current.expires > now) {
+                return { acquired: false };
+              }
+              tx.set(holderDoc, { holder, expires: now + ttlMs, updatedAt: serverTimestamp() });
+              return { acquired: true };
+            });
+          } catch (error) {
+            console.warn("Firebase sync lock error", error);
+            return { acquired: false };
+          }
+        },
+        release: async ({ holder } = {}) => {
+          await setDoc(ref, { holder: holder || null, expires: 0 }, { merge: true });
+          return { released: true };
+        }
+      };
+    },
+    collection(path) {
+      const ref = collectionRef(path);
+      return {
+        get: async () => {
+          const snap = await getDocs(ref);
+          return { docs: snap.docs.map((item) => ({ id: item.id, exists: item.exists(), data: () => item.data() })) };
+        }
+      };
+    }
+  };
+
+  return window.firebaseAdapter;
+})().catch((error) => {
+  console.error("Firebase initialization failed", error);
+  window.firebaseAdapter = null;
+  return null;
+});
+</script>
+
 <script>
 (function(){
 "use strict";
@@ -1268,13 +1343,22 @@ async function refreshDevList(){
 }
 function cloudSettingsHTML(){
   refreshDevList();
-  if (!cloud.db) return '<div class="sub">Cloud sync works when the app is opened from the claude.ai link and you are signed in to claude.ai. In this version the data stays on this device.</div>';
+  if (!cloud.db) return '<div class="sub">Firebase cloud sync is unavailable. Check the internet connection and Firebase project settings. Until it connects, data stays on this device.</div>';
   if (!syncOn()) return '<div class="sub">Keep the same data on every device. Your records are encrypted with your password before they are uploaded.</div><div style="margin-top:10px"><button class="btn ghost block" data-a="cloudOn">Turn on cloud sync</button></div>';
   return syncDevHTML() + (cloud.keyBlocked ? '<button class="btn ghost block" style="margin-bottom:10px" data-a="cloudReplace">' + (ui.replArm ? 'Tap again to confirm: replace cloud data' : "Use this device's data as the cloud copy") + '</button>' : '') + '<div class="sub" id="syncstatus">'+esc(statusLine())+'</div><div class="sub" style="margin-top:6px;font-size:13px">'+esc(syncDetailLine())+'</div><div style="display:grid;gap:10px;margin-top:10px"><button class="btn ghost" data-a="cloudNow">Sync now</button><button class="btn" data-a="cloudSaveNow">Save data now (send to all devices)</button><button class="btn ghost" data-a="cloudPullNow">Pull latest from cloud</button></div>';
 }
 
 async function initCloud(){
   try {
+    if (window.firebaseReady) {
+      const firebaseDb = await Promise.race([window.firebaseReady, sleep(8000).then(() => null)]);
+      if (firebaseDb) {
+        cloud.db = firebaseDb;
+        cloud.status = syncOn() ? "pending" : "off";
+        cloud.canWrite = true;
+        return;
+      }
+    }
     if (!(window.claude && typeof claude.use === "function")) return;
     const d = await Promise.race([claude.use("db"), sleep(6000).then(() => null)]);
     if (!d) return;
@@ -1729,15 +1813,16 @@ async function boot(){
   applyUI(readStore(UI_KEY) || "classic");
   hydrateNative().catch(() => {});
   if (!(window.crypto && crypto.subtle)) { showLock("unsupported"); return; }
+  await initCloud();
   if (window.claude && typeof claude.use === "function") {
     const r = $("#lockRoot"); r.className = "on"; $("#app").setAttribute("aria-hidden", "true");
     r.innerHTML = '<div class="lockbox"><div class="co">'+esc(COMPANY)+'</div><p style="margin-top:14px">Loading…</p></div>';
     if (readStore(VAULT)) {
       // this device already has its data: the sign-in screen opens at once, the cloud connects in the background
-      showLock("login"); initCloud().catch(() => {}); return;
+      showLock("login"); return;
     }
     // first use on this device: wait a little for the cloud, so a synced account is not mistaken for a new one
-    await Promise.race([initCloud().catch(() => {}), sleep(3000)]);
+    await sleep(300);
   }
   if (!readStore(VAULT) && cloud.db && cloud.meta) showLock("login", "Synced data found. Sign in with your email ID and password to open it.");
   else showLock(readStore(VAULT) ? "login" : "setup");

@@ -20,4 +20,4 @@ The app encrypts its complete data vault in the browser before writing it to Fir
 
 Open the deployed HTTPS app on each device and use the same email and password. New sign-ins create a Firebase Authentication account; existing local-only app accounts are linked when their email and password are verified on that device. The app syncs encrypted changes automatically. **Settings → Cloud sync** shows the sync status and provides manual sync actions.
 
-If Firebase reports `permission-denied`, deploy the rules above. If sign-in is blocked, enable Email/Password and add the app hostname to Authorized domains.
+If Firebase reports `permission-denied`, deploy the rules above. If it reports `failed-precondition`, create the Firestore database in the Firebase Console. For `auth/unauthorized-domain`, add `vkumar891660-cmd.github.io` under Authentication → Settings → Authorized domains. For API-key or app-authorization errors, verify the web app configuration and API-key HTTP-referrer restrictions. The sign-in screen now includes the Firebase error code to distinguish these setup issues.

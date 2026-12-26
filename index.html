@@ -1394,7 +1394,7 @@ async function refreshDevList(){
 function cloudSettingsHTML(){
   refreshDevList();
   if (!cloud.db) return FIREBASE_CONFIG
-    ? '<div class="sub">Firebase is not connected on this device. Check the Firebase web config, Email/Password sign-in and Firestore rules.</div>'
+    ? '<div class="sub">Firebase is not connected on this device. Check the Firebase web config, Email/Password sign-in and Firestore rules.</div>' + (cloud.lastErr ? '<div class="sub" style="margin-top:6px">Last Firebase error: '+esc(cloud.lastErr)+'</div>' : '')
     : '<div class="sub">Cloud sync is not configured. Add the Firebase web config to enable encrypted sync across devices.</div>';
   if (!syncOn()) return '<div class="sub">Keep the same data on every device. Your records are encrypted with your password before they are uploaded.</div><div style="margin-top:10px"><button class="btn ghost block" data-a="cloudOn">Turn on cloud sync</button></div>';
   return syncDevHTML() + (cloud.keyBlocked ? '<button class="btn ghost block" style="margin-bottom:10px" data-a="cloudReplace">' + (ui.replArm ? 'Tap again to confirm: replace cloud data' : "Use this device's data as the cloud copy") + '</button>' : '') + '<div class="sub" id="syncstatus">'+esc(statusLine())+'</div><div class="sub" style="margin-top:6px;font-size:13px">'+esc(syncDetailLine())+'</div><div style="display:grid;gap:10px;margin-top:10px"><button class="btn ghost" data-a="cloudNow">Sync now</button><button class="btn" data-a="cloudSaveNow">Save data now (send to all devices)</button><button class="btn ghost" data-a="cloudPullNow">Pull latest from cloud</button></div>';
@@ -7734,7 +7734,12 @@ const A = {
       return;
     }
     if (FIREBASE_CONFIG && !firebaseAuthenticated) {
-      try { await firebaseSignUp(email, pw); firebaseAuthenticated = true; }
+      try {
+        const user = await firebaseSignUp(email, pw);
+        firebaseAuthenticated = true;
+        try { await connectFirebaseUser(user); }
+        catch (cloudError) { firebaseCloudError = cloudError; }
+      }
       catch (authError) { btn.disabled = false; err.textContent = firebaseErrorMessage(authError); return; }
     }
     lockUI.fails = 0;

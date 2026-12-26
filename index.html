@@ -1130,7 +1130,7 @@ let locking = false;
 const SYNC_FLAG = "kist:sync", BASE_KEY = "kist:v2:base", DEV_KEY = "kist:device", CHUNK = 180000;
 const FIREBASE_CONFIG = window.SIDDHI_FIREBASE_CONFIG || null;
 const firebaseClient = {app: null, auth: null, db: null, authApi: null, dbApi: null, init: null};
-const cloud = {db: null, canWrite: null, meta: null, status: "off", last: 0, busy: false, queued: false, timer: null, unsub: null, forcePush: false};
+const cloud = {db: null, canWrite: null, meta: null, metaChecked: false, status: "off", last: 0, busy: false, queued: false, timer: null, unsub: null, forcePush: false};
 const deviceId = (() => { let d = readStore(DEV_KEY); if (!d) { d = "d" + uid(); writeStore(DEV_KEY, d); } return d; })();
 const syncOn = () => readStore(SYNC_FLAG) !== "0";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1203,14 +1203,20 @@ async function connectFirebaseUser(user){
   cloud.db = db;
   cloud.canWrite = true;
   cloud.meta = null;
+  cloud.metaChecked = false;
   try {
-    const meta = await db.doc("sync/meta").get();
+    const meta = await Promise.race([
+      db.doc("sync/meta").get(),
+      sleep(5000).then(() => { throw Object.assign(new Error("Firestore metadata read timed out."), {code: "unavailable"}); })
+    ]);
     cloud.status = syncOn() ? "pending" : "off";
     cloud.meta = meta.exists ? meta.data() : null;
+    cloud.metaChecked = true;
     cloud.lastErr = null;
     cloud.lastErrAt = 0;
   } catch (error) {
     cloud.status = "offline";
+    cloud.metaChecked = true;
     cloud.lastErr = String((error && (error.code || error.message)) || error).slice(0, 160);
     cloud.lastErrAt = Date.now();
     throw error;
@@ -1237,6 +1243,7 @@ function firebaseErrorMessage(error){
   if (code === "auth/invalid-credential" || code === "auth/user-not-found" || code === "auth/wrong-password") return "Email or password is incorrect.";
   if (code === "auth/requires-recent-login") return "Sign in again on this device, then try changing the password.";
   if (code === "auth/network-request-failed") return "Firebase could not be reached. Check the internet and Firebase setup.";
+  if (code === "unavailable" || code === "firestore/unavailable" || code === "deadline-exceeded") return "Firestore did not respond in time. Check the internet connection and try again.";
   if (code === "permission-denied" || code === "firestore/permission-denied") return "Firestore denied access. Publish the rules in firestore.rules and check the signed-in account.";
   if (code === "failed-precondition" || code === "firestore/failed-precondition") return "Firestore is not ready. Create a Firestore database in the Firebase Console, then try again.";
   const detail = code || (error && error.name) || "unknown error";
@@ -7683,12 +7690,16 @@ const A = {
         try { await connectFirebaseUser(user); }
         catch (cloudError) { firebaseCloudError = cloudError; }
       }
-      catch (authError) { firebaseAuthError = authError; cloud.db = null; cloud.meta = null; }
+      catch (authError) { firebaseAuthError = authError; cloud.db = null; cloud.meta = null; cloud.metaChecked = false; }
     }
-    for (let k = 0; k < 16 && !cloud.db && navigator.onLine !== false; k++) await sleep(500);   // wait for the cloud connection (up to 8 s)
+    if (!FIREBASE_CONFIG) {
+      for (let k = 0; k < 16 && !cloud.db && navigator.onLine !== false; k++) await sleep(500);
+    }
     if (cloud.db && (syncOn() || cloud.meta || !raw)) {
       try {
-        const m = await Promise.race([cloud.db.doc("sync/meta").get(), sleep(10000).then(() => { throw new Error("timeout"); })]);
+        const m = cloud.metaChecked
+          ? {exists: cloud.meta !== null, data: () => cloud.meta}
+          : await Promise.race([cloud.db.doc("sync/meta").get(), sleep(10000).then(() => { throw new Error("timeout"); })]);
         if (m.exists) { cloud.meta = m.data(); cv = await Promise.race([cloudPull(cloud.meta), sleep(12000).then(() => { throw new Error("timeout"); })]); }
       } catch (e1) { cv = null; }
     }

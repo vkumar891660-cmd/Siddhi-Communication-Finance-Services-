@@ -1200,22 +1200,30 @@ function firebaseDatabase(uid){
 }
 async function connectFirebaseUser(user){
   const db = firebaseDatabase(user.uid);
-  const meta = await db.doc("sync/meta").get();
   cloud.db = db;
   cloud.canWrite = true;
-  cloud.status = syncOn() ? "pending" : "off";
-  cloud.meta = meta.exists ? meta.data() : null;
+  cloud.meta = null;
+  try {
+    const meta = await db.doc("sync/meta").get();
+    cloud.status = syncOn() ? "pending" : "off";
+    cloud.meta = meta.exists ? meta.data() : null;
+    cloud.lastErr = null;
+    cloud.lastErrAt = 0;
+  } catch (error) {
+    cloud.status = "offline";
+    cloud.lastErr = String((error && (error.code || error.message)) || error).slice(0, 160);
+    cloud.lastErrAt = Date.now();
+    throw error;
+  }
 }
 async function firebaseSignIn(email, password){
   await initFirebase();
   const result = await firebaseClient.authApi.signInWithEmailAndPassword(firebaseClient.auth, email.trim().toLowerCase(), password);
-  await connectFirebaseUser(result.user);
   return result.user;
 }
 async function firebaseSignUp(email, password){
   await initFirebase();
   const result = await firebaseClient.authApi.createUserWithEmailAndPassword(firebaseClient.auth, email.trim().toLowerCase(), password);
-  await connectFirebaseUser(result.user);
   return result.user;
 }
 function firebaseErrorMessage(error){
@@ -7631,12 +7639,15 @@ const A = {
     if (pw !== pw2) { err.textContent = "The passwords don’t match."; return; }
     err.textContent = "Creating login…"; btn.disabled = true;
     try {
+      let firebaseUser = null, firebaseCloudError = null;
       if (FIREBASE_CONFIG) {
-        try { await firebaseSignUp(email, pw); }
+        try { firebaseUser = await firebaseSignUp(email, pw); }
         catch (authError) {
           if (!authError || authError.code !== "auth/email-already-in-use") throw authError;
-          await firebaseSignIn(email, pw);
+          firebaseUser = await firebaseSignIn(email, pw);
         }
+        try { await connectFirebaseUser(firebaseUser); }
+        catch (cloudError) { firebaseCloudError = cloudError; }
         if (cloud.meta) {
           btn.disabled = false;
           showLock("login", "This email already has cloud data. Sign in to load it instead of creating a new copy.");
@@ -7651,6 +7662,7 @@ const A = {
       const salt = crypto.getRandomValues(new Uint8Array(16)), key = await deriveKey(email, pw, salt, ITER);
       session = {key: key, salt: salt, iter: ITER, email: email.toLowerCase(), pw: (typeof nw !== "undefined" ? nw : pw)};
       db = data; await save(); removeStore(OLD); startApp();
+      if (firebaseCloudError) toast("Login created, but cloud setup failed: " + firebaseErrorMessage(firebaseCloudError));
     } catch (e3) { session = null; db = null; btn.disabled = false; err.textContent = FIREBASE_CONFIG && e3 && e3.code ? firebaseErrorMessage(e3) : "Couldn’t create the login. Try again."; }
   },
   doLogin: async (d, e) => {
@@ -7663,9 +7675,14 @@ const A = {
     await Promise.race([Promise.resolve().then(() => folderEnsure()).catch(() => {}), sleep(8000)]);
     const raw = readStore(VAULT); let cv = null;
     err.textContent = "Signing in…"; btn.disabled = true;
-    let firebaseAuthError = null, firebaseAuthenticated = !FIREBASE_CONFIG;
+    let firebaseAuthError = null, firebaseCloudError = null, firebaseAuthenticated = !FIREBASE_CONFIG;
     if (FIREBASE_CONFIG) {
-      try { await firebaseSignIn(email, pw); firebaseAuthenticated = true; }
+      try {
+        const user = await firebaseSignIn(email, pw);
+        firebaseAuthenticated = true;
+        try { await connectFirebaseUser(user); }
+        catch (cloudError) { firebaseCloudError = cloudError; }
+      }
       catch (authError) { firebaseAuthError = authError; cloud.db = null; cloud.meta = null; }
     }
     for (let k = 0; k < 16 && !cloud.db && navigator.onLine !== false; k++) await sleep(500);   // wait for the cloud connection (up to 8 s)
@@ -7678,6 +7695,7 @@ const A = {
     if (!raw && !cv) {
       btn.disabled = false;
       if (cloud.db && cloud.meta) { err.textContent = "Couldn’t load the cloud data. Check your internet and try again."; return; }
+      if (FIREBASE_CONFIG && firebaseCloudError) { err.textContent = firebaseErrorMessage(firebaseCloudError); return; }
       if (FIREBASE_CONFIG && firebaseAuthError && firebaseAuthError.code !== "auth/user-not-found") { err.textContent = firebaseErrorMessage(firebaseAuthError); return; }
       if (FIREBASE_CONFIG && firebaseAuthError) { showLock("setup", "Create a login with this email to start syncing to Firebase."); return; }
       showLock("setup"); return;
